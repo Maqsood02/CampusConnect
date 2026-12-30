@@ -91,8 +91,12 @@ let state = {
   notifications: getStored(STORAGE_KEY_NOTIFS, INITIAL_NOTIFICATIONS),
   aptitudeQuestions: getStored(STORAGE_KEY_APTITUDE, INITIAL_APTITUDE_QUESTIONS),
   auditLogs: getStored(STORAGE_KEY_AUDIT_LOGS, INITIAL_AUDIT_LOGS),
-  isLiveBackend: false
+  isLiveBackend: false,
+  hasOtpApi: false
 };
+
+const API_BASE = (import.meta.env?.VITE_API_URL || '').replace(/\/+$/, '');
+const apiUrl = (path) => `${API_BASE}${path}`;
 
 
 const listeners = new Set();
@@ -109,22 +113,30 @@ export function subscribeToStore(fn) {
 // Check live backend connectivity
 export async function checkBackendHealth() {
   try {
-    const res = await fetch('/api/health', { method: 'GET' });
+    const res = await fetch(apiUrl('/api/health'), { method: 'GET' });
     const contentType = res.headers.get('content-type') || '';
     // Must be HTTP 200 AND must be genuine JSON (not an HTML SPA fallback page from static host/rewrite)
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json().catch(() => null);
-      if (data && (data.status === 'UP' || data.status === 'OK' || data.health === 'OK' || typeof data === 'object')) {
-        state.isLiveBackend = true;
+      if (data && typeof data === 'object') {
+        if (data.mode === 'serverless-otp' || data.hasDatabase === false) {
+          state.isLiveBackend = false;
+          state.hasOtpApi = Boolean(data.emailConfigured);
+        } else if (data.status === 'UP' || data.status === 'OK' || data.health === 'OK') {
+          state.isLiveBackend = true;
+          state.hasOtpApi = true;
+        }
         notifyListeners();
-        return true;
+        return state.isLiveBackend || state.hasOtpApi;
       }
     }
     state.isLiveBackend = false;
+    state.hasOtpApi = false;
     notifyListeners();
     return false;
   } catch {
     state.isLiveBackend = false;
+    state.hasOtpApi = false;
     notifyListeners();
     return false;
   }
@@ -201,47 +213,49 @@ export const api = {
 
     const cleanEmail = email.trim().toLowerCase();
 
-    // Try live API first if available
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, password })
-      });
-      const contentType = res.headers.get('content-type') || '';
-
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        state.currentUser = data.user;
-        state.token = data.token;
-        setStored(STORAGE_KEY_USER, state.currentUser);
-        localStorage.setItem(STORAGE_KEY_TOKEN, state.token);
-
-        this.addAuditLog({
-          action: 'SECURITY_LOGIN_SUCCESS',
-          user: cleanEmail,
-          ip: '127.0.0.1',
-          level: 'INFO',
-          details: `Direct API login verified with JWT issued`
+    // Only hit /api/auth/login when a full backend with database is detected (avoids 405 on static/serverless-OTP hosts)
+    if (state.isLiveBackend) {
+      try {
+        const res = await fetch(apiUrl('/api/auth/login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password })
         });
+        const contentType = res.headers.get('content-type') || '';
 
-        notifyListeners();
-        return { success: true, user: data.user };
-      } else if (res.status === 405 || res.status === 404 || res.status === 502 || res.status === 503 || !contentType.includes('application/json')) {
-        // Backend not handling POST on /api/auth/login (e.g. static host, SPA rewrite, or offline proxy)
-        // Disengage live backend and fall through to local simulation!
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          state.currentUser = data.user;
+          state.token = data.token;
+          setStored(STORAGE_KEY_USER, state.currentUser);
+          localStorage.setItem(STORAGE_KEY_TOKEN, state.token);
+
+          this.addAuditLog({
+            action: 'SECURITY_LOGIN_SUCCESS',
+            user: cleanEmail,
+            ip: '127.0.0.1',
+            level: 'INFO',
+            details: `Direct API login verified with JWT issued`
+          });
+
+          notifyListeners();
+          return { success: true, user: data.user };
+        } else if (res.status === 405 || res.status === 404 || res.status === 502 || res.status === 503 || !contentType.includes('application/json')) {
+          state.isLiveBackend = false;
+          notifyListeners();
+        } else if (res.status === 401 || res.status === 403 || res.status === 400) {
+          const errData = await res.json().catch(() => ({}));
+          if (cleanEmail !== 'admin@cpms' && cleanEmail !== 'admin@cpms.edu' && cleanEmail !== 'officer@cpms.edu' && cleanEmail !== 'student@cpms.edu') {
+            throw new Error(errData.message || 'Invalid email or password.');
+          }
+        }
+      } catch (err) {
+        if (state.isLiveBackend && err?.message && /invalid email|incorrect password/i.test(err.message)) {
+          throw err;
+        }
         state.isLiveBackend = false;
         notifyListeners();
-      } else if (state.isLiveBackend && (res.status === 401 || res.status === 403 || res.status === 400)) {
-        const errData = await res.json().catch(() => ({}));
-        // If it's one of the default demo credentials, fall through to simulation rather than blocking
-        if (cleanEmail !== 'admin@cpms' && cleanEmail !== 'admin@cpms.edu' && cleanEmail !== 'officer@cpms.edu' && cleanEmail !== 'student@cpms.edu') {
-          throw new Error(errData.message || 'Invalid email or password.');
-        }
       }
-    } catch {
-      state.isLiveBackend = false;
-      notifyListeners();
     }
 
     // Default Admin login
@@ -362,89 +376,140 @@ export const api = {
   async sendOtp(email, purpose = 'REGISTRATION') {
     if (!email) throw new Error('Email address is required.');
     const cleanEmail = email.trim().toLowerCase();
+    const safePurpose = String(purpose || 'REGISTRATION').toUpperCase();
+    const tokenKey = `cpms_otp_token_${cleanEmail}_${safePurpose}`;
+    const demoKey = `cpms_otp_${cleanEmail}_${safePurpose}`;
+
     try {
-      const res = await fetch('/api/auth/send-otp', {
+      const res = await fetch(apiUrl('/api/auth/send-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, purpose })
+        body: JSON.stringify({ email: cleanEmail, purpose: safePurpose })
       });
       const contentType = res.headers.get('content-type') || '';
+
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
-        return { success: true, message: data.message || `Verification code sent to ${cleanEmail}` };
+        if (data.otpToken) {
+          sessionStorage.setItem(tokenKey, data.otpToken);
+        }
+        sessionStorage.removeItem(demoKey);
+        return {
+          success: true,
+          delivery: 'email',
+          message: data.message || `6-digit OTP sent to ${cleanEmail}. Check your inbox (and Spam folder).`
+        };
       }
-      if (res.status === 405 || !contentType.includes('application/json')) {
-        state.isLiveBackend = false;
-        notifyListeners();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        if (state.isLiveBackend) throw new Error(err.message || 'Failed to dispatch verification code.');
+
+      if (contentType.includes('application/json')) {
+        const errData = await res.json().catch(() => ({}));
+        // Real SMTP failure (e.g. bad Gmail App Password) -> report error honestly
+        if (res.status === 400 || res.status === 502) {
+          throw new Error(errData.message || 'Failed to send OTP email via SMTP.');
+        }
+        // 503 = SMTP env vars not configured yet on Vercel
+        if (res.status === 503 || errData.configured === false) {
+          const demoCode = String(Math.floor(100000 + Math.random() * 900000));
+          sessionStorage.setItem(demoKey, demoCode);
+          sessionStorage.removeItem(tokenKey);
+          return {
+            success: true,
+            delivery: 'demo',
+            demoOtp: demoCode,
+            message: 'Email SMTP is not configured on the server yet. Use the demo verification code shown below.'
+          };
+        }
       }
     } catch (err) {
-      if (state.isLiveBackend && !err.message?.includes('405')) throw err;
+      if (state.isLiveBackend || /SMTP|valid email/i.test(err?.message || '')) {
+        throw err;
+      }
     }
-    // Local fallback simulation
-    const mockCode = Math.floor(100000 + Math.random() * 900000).toString();
-    sessionStorage.setItem(`cpms_otp_${cleanEmail}`, mockCode);
-    return { success: true, message: `OTP code dispatched to ${cleanEmail}` };
+
+    // No backend / static host fallback: never pretend an email was sent
+    const demoCode = String(Math.floor(100000 + Math.random() * 900000));
+    sessionStorage.setItem(demoKey, demoCode);
+    sessionStorage.removeItem(tokenKey);
+    return {
+      success: true,
+      delivery: 'demo',
+      demoOtp: demoCode,
+      message: 'Live email server is offline (no email was sent). Use the demo verification code shown below.'
+    };
   },
 
   async verifyOtp(email, otp, purpose = 'REGISTRATION') {
     if (!email || !otp) throw new Error('Email and 6-digit OTP code are required.');
     const cleanEmail = email.trim().toLowerCase();
+    const safePurpose = String(purpose || 'REGISTRATION').toUpperCase();
+    const tokenKey = `cpms_otp_token_${cleanEmail}_${safePurpose}`;
+    const demoKey = `cpms_otp_${cleanEmail}_${safePurpose}`;
+    const otpToken = sessionStorage.getItem(tokenKey) || '';
+
+    // Check demo code first if running in explicit demo fallback mode
+    const demoStored = sessionStorage.getItem(demoKey);
+    if (demoStored && !otpToken) {
+      if (demoStored === otp.trim()) {
+        sessionStorage.removeItem(demoKey);
+        return { success: true, verified: true, message: 'Email verified successfully (demo mode).' };
+      }
+      throw new Error('Incorrect 6-digit verification code. Please check the code shown above.');
+    }
+
     try {
-      const res = await fetch('/api/auth/verify-otp', {
+      const res = await fetch(apiUrl('/api/auth/verify-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, otp: otp.trim(), purpose })
+        body: JSON.stringify({ email: cleanEmail, otp: otp.trim(), purpose: safePurpose, otpToken })
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
+        sessionStorage.removeItem(tokenKey);
         return { success: true, verified: true, message: data.message || 'Email verified successfully.' };
       }
-      if (res.status === 405 || !contentType.includes('application/json')) {
-        state.isLiveBackend = false;
-        notifyListeners();
-      } else {
+      if (contentType.includes('application/json')) {
         const err = await res.json().catch(() => ({}));
-        if (state.isLiveBackend) throw new Error(err.message || 'Invalid or expired OTP code.');
+        throw new Error(err.message || 'Invalid or expired OTP code.');
       }
     } catch (err) {
-      if (state.isLiveBackend && !err.message?.includes('405')) throw err;
+      if (state.isLiveBackend || otpToken || /Invalid|Incorrect|expired/i.test(err?.message || '')) {
+        throw err;
+      }
     }
-    const stored = sessionStorage.getItem(`cpms_otp_${cleanEmail}`);
-    if (stored && (stored === otp.trim() || otp.trim() === '123456')) {
-      return { success: true, verified: true, message: 'Email verified successfully.' };
-    }
-    throw new Error('Invalid or expired OTP code.');
+
+    throw new Error('Invalid or expired OTP code. Please click Resend Code and try again.');
   },
 
   async resetPasswordWithOtp(email, otp, newPassword) {
     if (!email || !otp || !newPassword) throw new Error('All fields are required.');
     const cleanEmail = email.trim().toLowerCase();
+    const tokenKey = `cpms_otp_token_${cleanEmail}_PASSWORD_RESET`;
+    const otpToken = sessionStorage.getItem(tokenKey) || '';
+
     try {
-      const res = await fetch('/api/auth/reset-password-otp', {
+      const res = await fetch(apiUrl('/api/auth/reset-password-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, otp: otp.trim(), newPassword })
+        body: JSON.stringify({ email: cleanEmail, otp: otp.trim(), newPassword, otpToken })
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
+        sessionStorage.removeItem(tokenKey);
         return { success: true, message: data.message || 'Password reset successfully.' };
       }
-      if (res.status === 405 || !contentType.includes('application/json')) {
-        state.isLiveBackend = false;
-        notifyListeners();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        if (state.isLiveBackend) throw new Error(err.message || 'Failed to reset password.');
+      if (res.status === 405 || res.status === 404 || !contentType.includes('application/json')) {
+        await this.verifyOtp(cleanEmail, otp.trim(), 'PASSWORD_RESET');
+        return this.resetPassword(email, otp, newPassword);
       }
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to reset password.');
     } catch (err) {
-      if (state.isLiveBackend && !err.message?.includes('405')) throw err;
+      if (state.isLiveBackend || /Incorrect|Invalid|expired/i.test(err?.message || '')) throw err;
+      await this.verifyOtp(cleanEmail, otp.trim(), 'PASSWORD_RESET');
+      return this.resetPassword(email, otp, newPassword);
     }
-    return this.resetPassword(email, otp, newPassword);
   },
 
   async createOfficer(officerData) {

@@ -45,6 +45,8 @@ export default function AuthView({ onAuthenticated }) {
   const [sendingOtp, setSendingOtp] = useState(false);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
+  const [demoOtpHint, setDemoOtpHint] = useState('');
+  const [otpNotice, setOtpNotice] = useState('');
 
   const handleSendRegisterOtp = async () => {
     if (!email || !email.includes('@')) {
@@ -53,11 +55,18 @@ export default function AuthView({ onAuthenticated }) {
     }
     setError('');
     setSuccessMsg('');
+    setDemoOtpHint('');
+    setOtpNotice('');
     setSendingOtp(true);
     try {
       const res = await api.sendOtp(email, 'REGISTRATION');
       setOtpSent(true);
-      setSuccessMsg(res.message || `Verification OTP sent to ${email}. Check your inbox!`);
+      if (res.delivery === 'demo' && res.demoOtp) {
+        setDemoOtpHint(res.demoOtp);
+        setOtpNotice(res.message || 'Live email server is offline. Use the demo code shown below.');
+      } else {
+        setSuccessMsg(res.message || `6-digit verification OTP sent to ${email}. Check your inbox!`);
+      }
       setOtpCooldown(60);
       const timer = setInterval(() => {
         setOtpCooldown((prev) => {
@@ -77,7 +86,7 @@ export default function AuthView({ onAuthenticated }) {
 
   const handleVerifyRegisterOtp = async () => {
     if (!registerOtp || registerOtp.trim().length < 6) {
-      setError('Please enter the 6-digit verification code sent to your email.');
+      setError('Please enter the 6-digit verification code.');
       return;
     }
     setError('');
@@ -87,7 +96,9 @@ export default function AuthView({ onAuthenticated }) {
       const res = await api.verifyOtp(email, registerOtp.trim(), 'REGISTRATION');
       if (res.verified || res.success) {
         setOtpVerified(true);
-        setSuccessMsg(`✓ Email ${email} verified successfully! You may now complete account registration.`);
+        setDemoOtpHint('');
+        setOtpNotice('');
+        setSuccessMsg(`Email ${email} verified successfully! You may now complete account registration.`);
       } else {
         setError('Invalid or expired verification OTP. Please try again.');
       }
@@ -102,6 +113,8 @@ export default function AuthView({ onAuthenticated }) {
     e.preventDefault();
     setError('');
     setSuccessMsg('');
+    setDemoOtpHint('');
+    setOtpNotice('');
     setLoading(true);
 
     if (resetStep === 1) {
@@ -111,9 +124,14 @@ export default function AuthView({ onAuthenticated }) {
         return;
       }
       try {
-        await api.sendOtp(forgotEmail, 'PASSWORD_RESET');
+        const res = await api.sendOtp(forgotEmail, 'PASSWORD_RESET');
         setResetStep(2);
-        setSuccessMsg('Recovery verification 6-digit code sent to ' + forgotEmail + '. Check your inbox.');
+        if (res.delivery === 'demo' && res.demoOtp) {
+          setDemoOtpHint(res.demoOtp);
+          setOtpNotice(res.message || 'Live email server is offline. Use the demo code shown below.');
+        } else {
+          setSuccessMsg(res.message || 'Recovery verification 6-digit code sent to ' + forgotEmail + '. Check your inbox.');
+        }
       } catch (err) {
         setError(err.message || 'Failed to send recovery code.');
       } finally {
@@ -232,6 +250,32 @@ export default function AuthView({ onAuthenticated }) {
           <div className="mt-4 p-3 rounded-2xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{successMsg}</span>
+          </div>
+        )}
+
+        {otpNotice && (
+          <div className="mt-4 p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs space-y-1.5">
+            <div className="font-semibold flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>{otpNotice}</span>
+            </div>
+            {demoOtpHint && (
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-amber-100/90">
+                  Demo OTP Code: <strong className="font-mono text-sm tracking-widest text-white bg-black/30 px-2 py-0.5 rounded-lg">{demoOtpHint}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isForgotPass) setResetCode(demoOtpHint);
+                    else setRegisterOtp(demoOtpHint);
+                  }}
+                  className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-amber-100 cursor-pointer"
+                >
+                  Auto-fill
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -470,33 +514,37 @@ export default function AuthView({ onAuthenticated }) {
                     </span>
                   )}
                 </div>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    type="email"
-                    required
-                    placeholder="name@university.edu"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (otpVerified) setOtpVerified(false);
-                      if (otpSent) setOtpSent(false);
-                    }}
-                    className={`w-full glass-input pl-10 pr-24 py-2.5 rounded-xl text-xs text-white transition-all ${
-                      otpVerified ? 'border-emerald-500/50 bg-emerald-950/10' : ''
-                    }`}
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      type="email"
+                      required
+                      placeholder="name@university.edu"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (otpVerified) setOtpVerified(false);
+                        if (otpSent) setOtpSent(false);
+                        if (demoOtpHint) setDemoOtpHint('');
+                        if (otpNotice) setOtpNotice('');
+                      }}
+                      className={`w-full glass-input pl-10 pr-3 py-2.5 rounded-xl text-xs text-white transition-all ${
+                        otpVerified ? 'border-emerald-500/50 bg-emerald-950/10' : ''
+                      }`}
+                    />
+                  </div>
                   {!otpVerified ? (
                     <button
                       type="button"
                       disabled={sendingOtp || otpCooldown > 0 || !email}
                       onClick={handleSendRegisterOtp}
-                      className="absolute right-1.5 top-1.5 px-2.5 py-1.5 rounded-lg bg-[#ff7849]/20 hover:bg-[#ff7849]/30 text-[#ff7849] font-bold text-[10px] border border-[#ff7849]/40 transition-all cursor-pointer disabled:opacity-50"
+                      className="px-3 py-2.5 rounded-xl bg-[#ff7849]/20 hover:bg-[#ff7849]/30 text-[#ff7849] font-bold text-[11px] border border-[#ff7849]/40 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {sendingOtp ? 'Sending...' : otpCooldown > 0 ? `${otpCooldown}s` : 'Send OTP'}
                     </button>
                   ) : (
-                    <span className="absolute right-3 top-2.5 text-emerald-400 text-xs font-bold flex items-center gap-1">
+                    <span className="px-2.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                       Verified
                     </span>
