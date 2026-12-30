@@ -8,8 +8,20 @@ function cleanEnv(val) {
   return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
 }
 
+function readEnv(...names) {
+  for (const name of names) {
+    if (process.env[name]) return cleanEnv(process.env[name]);
+  }
+  const upperSet = new Set(names.map((n) => n.toUpperCase()));
+  for (const [k, v] of Object.entries(process.env)) {
+    const normalized = k.replace(/^\uFEFF/, '').trim().toUpperCase();
+    if (upperSet.has(normalized) && v) return cleanEnv(v);
+  }
+  return '';
+}
+
 function getSigningSecret(smtpPass) {
-  return cleanEnv(process.env.OTP_SECRET) || cleanEnv(process.env.JWT_SECRET) || smtpPass;
+  return readEnv('OTP_SECRET') || readEnv('JWT_SECRET') || smtpPass;
 }
 
 function signToken(payload, secret) {
@@ -90,23 +102,27 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
   }
 
-  const smtpHost = cleanEnv(process.env.SPRING_MAIL_HOST || process.env.SMTP_HOST) || 'smtp.gmail.com';
-  const smtpPort = Number(cleanEnv(process.env.SPRING_MAIL_PORT || process.env.SMTP_PORT) || 587);
-  const smtpUser = cleanEnv(process.env.SPRING_MAIL_USERNAME || process.env.SMTP_USER);
+  const smtpHost = readEnv('SPRING_MAIL_HOST', 'SMTP_HOST', 'MAIL_HOST') || 'smtp.gmail.com';
+  const smtpPort = Number(readEnv('SPRING_MAIL_PORT', 'SMTP_PORT', 'MAIL_PORT') || 587);
+  const smtpUser = readEnv('SPRING_MAIL_USERNAME', 'SPRING_MAIL_USER', 'SMTP_USER', 'SMTP_USERNAME', 'MAIL_USERNAME', 'GMAIL_USER');
   // Google displays 16-char App Passwords in 4 groups with spaces — strip any spaces safely
-  const smtpPass = cleanEnv(process.env.SPRING_MAIL_PASSWORD || process.env.SMTP_PASS).replace(/\s+/g, '');
+  const smtpPass = readEnv('SPRING_MAIL_PASSWORD', 'SPRING_MAIL_PASS', 'SMTP_PASS', 'SMTP_PASSWORD', 'MAIL_PASSWORD', 'GMAIL_APP_PASSWORD', 'GMAIL_PASS').replace(/\s+/g, '');
 
   const missing = [];
   if (!smtpUser) missing.push('SPRING_MAIL_USERNAME');
   if (!smtpPass) missing.push('SPRING_MAIL_PASSWORD');
 
   if (missing.length > 0) {
+    const detectedMailKeys = Object.keys(process.env)
+      .filter((k) => /MAIL|SMTP|GMAIL/i.test(k))
+      .sort();
     return res.status(503).json({
       success: false,
       configured: false,
       missingVars: missing,
+      detectedMailKeys,
       vercelEnv: process.env.VERCEL_ENV || 'unknown',
-      message: `Missing server environment variable(s): ${missing.join(', ')}. Verify they are saved for ${process.env.VERCEL_ENV || 'this'} environment on Vercel and redeploy.`
+      message: `Missing server environment variable(s): ${missing.join(', ')} on ${process.env.VERCEL_ENV || 'this'} deployment.${detectedMailKeys.length ? ` Detected mail keys: ${detectedMailKeys.join(', ')}.` : ' No MAIL/SMTP keys were exposed to this deployment — verify this live domain is linked to the same Vercel project where you saved the variables, then redeploy.'}`
     });
   }
 

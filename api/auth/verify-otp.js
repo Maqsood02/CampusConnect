@@ -5,9 +5,21 @@ function cleanEnv(val) {
   return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
 }
 
+function readEnv(...names) {
+  for (const name of names) {
+    if (process.env[name]) return cleanEnv(process.env[name]);
+  }
+  const upperSet = new Set(names.map((n) => n.toUpperCase()));
+  for (const [k, v] of Object.entries(process.env)) {
+    const normalized = k.replace(/^\uFEFF/, '').trim().toUpperCase();
+    if (upperSet.has(normalized) && v) return cleanEnv(v);
+  }
+  return '';
+}
+
 function getSigningSecret() {
-  const smtpPass = cleanEnv(process.env.SPRING_MAIL_PASSWORD || process.env.SMTP_PASS).replace(/\s+/g, '');
-  return cleanEnv(process.env.OTP_SECRET) || cleanEnv(process.env.JWT_SECRET) || smtpPass;
+  const smtpPass = readEnv('SPRING_MAIL_PASSWORD', 'SPRING_MAIL_PASS', 'SMTP_PASS', 'SMTP_PASSWORD', 'MAIL_PASSWORD', 'GMAIL_APP_PASSWORD', 'GMAIL_PASS').replace(/\s+/g, '');
+  return readEnv('OTP_SECRET') || readEnv('JWT_SECRET') || smtpPass;
 }
 
 function verifyToken(token, secret) {

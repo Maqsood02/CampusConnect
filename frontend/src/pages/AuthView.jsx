@@ -472,7 +472,7 @@ export default function AuthView({ onAuthenticated }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1 min-w-0">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 z-10 pointer-events-none" />
                     <input
                       type="email"
                       required
