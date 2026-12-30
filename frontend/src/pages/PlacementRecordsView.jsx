@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Award,
   FileCheck2,
@@ -69,6 +70,47 @@ export default function PlacementRecordsView({ currentUser }) {
 
   const isOfficerOrAdmin = currentUser?.role === 'Placement Officer' || currentUser?.role === 'Administrator';
 
+  const isOwnOfferRecord = (rec) => {
+    if (!currentUser || !rec) return false;
+    const sameId = currentUser.id && rec.studentId && String(rec.studentId) === String(currentUser.id);
+    const sameRoll = currentUser.rollNumber && rec.rollNumber && rec.rollNumber.toLowerCase() === currentUser.rollNumber.toLowerCase();
+    const sameEmail = currentUser.email && rec.email && rec.email.toLowerCase() === currentUser.email.toLowerCase();
+    return Boolean(sameId || sameRoll || sameEmail);
+  };
+
+  // Lock background page scroll & support Escape close while any modal is open
+  useEffect(() => {
+    if (!showAddModal && !showOfferLetterModal) return;
+
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollBarWidth = window.innerWidth - document.documentElement.clientWidth;
+
+    document.body.style.overflow = 'hidden';
+    if (scrollBarWidth > 0) {
+      document.body.style.paddingRight = `${scrollBarWidth}px`;
+    }
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setShowAddModal(false);
+        setShowOfferLetterModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showAddModal, showOfferLetterModal]);
+
+  // Offer letters visible to the current user (students see only their own)
+  const visibleOfferRecords = isOfficerOrAdmin
+    ? placementRecords
+    : placementRecords.filter(isOwnOfferRecord);
+
   // Filtered records
   const filteredRecords = placementRecords.filter(rec => {
     const matchesSearch =
@@ -108,6 +150,7 @@ export default function PlacementRecordsView({ currentUser }) {
   };
 
   const handleOpenOfferLetter = (rec) => {
+    if (!isOfficerOrAdmin && !isOwnOfferRecord(rec)) return;
     setSelectedOfferRecord(rec);
     setShowOfferLetterModal(true);
     setShowDeclinePrompt(false);
@@ -315,7 +358,7 @@ export default function PlacementRecordsView({ currentUser }) {
           }`}
         >
           <FileCheck2 className="w-4 h-4" />
-          <span>Offer Letters &amp; Verification</span>
+          <span>{isOfficerOrAdmin ? `Offer Letters & Verification (${visibleOfferRecords.length})` : `My Offer Letters (${visibleOfferRecords.length})`}</span>
         </button>
 
         <button
@@ -447,13 +490,19 @@ export default function PlacementRecordsView({ currentUser }) {
                     {rec.verificationStatus === 'VERIFIED' ? 'Verified Offer' : 'Pending Verification'}
                   </span>
 
-                  <button
-                    onClick={() => handleOpenOfferLetter(rec)}
-                    className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-cyan-300 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <span>View Offer</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </button>
+                  {(isOfficerOrAdmin || isOwnOfferRecord(rec)) ? (
+                    <button
+                      onClick={() => handleOpenOfferLetter(rec)}
+                      className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-cyan-300 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <span>View Offer</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <span className="px-3 py-1 rounded-xl bg-white/5 text-slate-400 text-[11px] font-medium border border-white/10">
+                      Private
+                    </span>
+                  )}
                 </div>
               </div>
             ))}
@@ -473,12 +522,14 @@ export default function PlacementRecordsView({ currentUser }) {
               <FileCheck2 className="w-5 h-5 text-[#ff7849]" /> Offer Letter Validation Desk
             </h3>
             <p className="text-xs text-slate-300">
-              Students can digitally accept or decline corporate appointment letters, and Placement Officers verify accreditation documents.
+              {isOfficerOrAdmin
+                ? 'Students can digitally accept or decline corporate appointment letters, and Placement Officers verify accreditation documents.'
+                : 'Your private offer letter desk — only your own corporate appointment letters are visible here for review and acceptance.'}
             </p>
           </div>
 
           <div className="space-y-4">
-            {placementRecords.map((rec) => (
+            {visibleOfferRecords.length > 0 ? visibleOfferRecords.map((rec) => (
               <div
                 key={rec.id}
                 className="glass-inner-card p-6 rounded-[28px] border border-white/10 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-5"
@@ -522,7 +573,19 @@ export default function PlacementRecordsView({ currentUser }) {
                   </button>
                 </div>
               </div>
-            ))}
+            )) : (
+              <div className="glass-inner-card p-10 rounded-[28px] border border-white/10 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto text-slate-400">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <h4 className="text-sm font-bold text-white">No Offer Letters Yet</h4>
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  {isOfficerOrAdmin
+                    ? 'No placement offer letters have been recorded yet.'
+                    : 'Only your personal offer letters are displayed here. Once a recruiter issues an offer under your account, it will appear right here.'}
+                </p>
+              </div>
+            )}
           </div>
 
         </div>
@@ -612,24 +675,29 @@ export default function PlacementRecordsView({ currentUser }) {
       {/* ==============================================================================
           MODAL 1: ADD PLACEMENT RECORD (OFFICER/ADMIN)
           ============================================================================== */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="relative w-full max-w-xl max-h-[92vh] flex flex-col rounded-3xl bg-[#0b1329] border border-slate-700/80 shadow-[0_30px_90px_rgba(0,0,0,0.95),0_0_50px_rgba(255,120,73,0.12)] overflow-hidden m-auto ring-1 ring-white/10">
+      {showAddModal && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-black/75 backdrop-blur-md overflow-hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddModal(false);
+          }}
+        >
+          <div className="relative w-full max-w-xl max-h-[calc(100vh-2rem)] sm:max-h-[calc(100vh-3rem)] flex flex-col rounded-3xl bg-[#0b1329] border border-slate-700/80 shadow-[0_30px_90px_rgba(0,0,0,0.9),0_0_50px_rgba(255,120,73,0.12)] overflow-hidden ring-1 ring-white/10">
             
             {/* Subtle Ambient Radial Glow Orbs */}
             <div className="absolute -top-24 -right-24 w-64 h-64 bg-[#ff7849]/15 rounded-full blur-3xl pointer-events-none" />
             <div className="absolute -bottom-24 -left-24 w-64 h-64 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
 
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4.5 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md shrink-0 relative z-10">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-2xl bg-gradient-to-br from-[#ff7849]/35 to-[#f97316]/20 text-[#ff7849] border border-[#ff7849]/40 shadow-[0_0_18px_rgba(255,120,73,0.35)]">
+            <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md shrink-0 relative z-10">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2.5 rounded-2xl bg-gradient-to-br from-[#ff7849]/35 to-[#f97316]/20 text-[#ff7849] border border-[#ff7849]/40 shadow-[0_0_18px_rgba(255,120,73,0.35)] shrink-0">
                   <Award className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="text-lg font-bold font-heading text-white flex items-center gap-2">
-                    Record Student Placement Offer
-                    <Sparkles className="w-4 h-4 text-[#ff7849]" />
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-bold font-heading text-white flex items-center gap-2">
+                    <span className="truncate">Record Student Placement Offer</span>
+                    <Sparkles className="w-4 h-4 text-[#ff7849] shrink-0" />
                   </h3>
                   <p className="text-xs text-slate-400">
                     Institutional Placement Verification &amp; Corporate Offer Registry
@@ -638,7 +706,7 @@ export default function PlacementRecordsView({ currentUser }) {
               </div>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors border border-transparent hover:border-slate-700 cursor-pointer"
+                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors border border-transparent hover:border-slate-700 cursor-pointer shrink-0"
                 title="Close"
               >
                 <X className="w-5 h-5" />
@@ -646,7 +714,7 @@ export default function PlacementRecordsView({ currentUser }) {
             </div>
 
             {/* Scrollable Form Body */}
-            <form onSubmit={handleCreatePlacement} className="flex-1 overflow-y-auto px-6 py-5 space-y-4 text-xs relative z-10">
+            <form onSubmit={handleCreatePlacement} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-5 space-y-4 text-xs relative z-10">
               <div>
                 <label className="text-slate-200 font-semibold block mb-1.5 flex items-center gap-1.5">
                   <span>Select Candidate Scholar</span>
@@ -779,35 +847,48 @@ export default function PlacementRecordsView({ currentUser }) {
             </form>
 
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ==============================================================================
           MODAL 2: OFFER LETTER PREVIEW & DIGITAL ACCEPTANCE/DECLINE
           ============================================================================== */}
-      {showOfferLetterModal && selectedOfferRecord && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="relative w-full max-w-xl sm:max-w-2xl max-h-[92vh] flex flex-col rounded-3xl bg-[#0b1329] border border-slate-700/80 shadow-[0_30px_90px_rgba(0,0,0,0.95),0_0_50px_rgba(16,185,129,0.12)] overflow-hidden m-auto ring-1 ring-white/10">
+      {showOfferLetterModal && selectedOfferRecord && (isOfficerOrAdmin || isOwnOfferRecord(selectedOfferRecord)) && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-black/75 backdrop-blur-md overflow-hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowOfferLetterModal(false);
+          }}
+        >
+          <div className="relative w-full max-w-2xl max-h-[calc(100vh-2rem)] sm:max-h-[calc(100vh-3rem)] flex flex-col rounded-3xl bg-[#0b1329] border border-slate-700/80 shadow-[0_30px_90px_rgba(0,0,0,0.9),0_0_50px_rgba(16,185,129,0.12)] overflow-hidden ring-1 ring-white/10">
             
             {/* Subtle Ambient Radial Glow Orbs */}
             <div className="absolute -top-24 -right-24 w-72 h-72 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
             <div className="absolute -bottom-24 -left-24 w-72 h-72 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
 
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4.5 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md shrink-0 relative z-10">
-              <div className="flex items-center gap-3.5">
-                <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-[0_0_20px_rgba(16,185,129,0.25)]">
+            <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md shrink-0 relative z-10">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-[0_0_20px_rgba(16,185,129,0.25)] shrink-0">
                   <FileCheck2 className="w-5 h-5 text-emerald-400" />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-bold font-heading text-white tracking-wide">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base sm:text-lg font-bold font-heading text-white tracking-wide">
                       Corporate Offer Letter Document
                     </h3>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-semibold">
-                      <Sparkles className="w-3 h-3" />
-                      Verified
-                    </span>
+                    {selectedOfferRecord.verificationStatus === 'VERIFIED' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-semibold whitespace-nowrap">
+                        <Sparkles className="w-3 h-3" />
+                        Verified
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold whitespace-nowrap">
+                        <Clock className="w-3 h-3" />
+                        Pending
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Official Employment Document Clearance &amp; Verification
@@ -816,7 +897,7 @@ export default function PlacementRecordsView({ currentUser }) {
               </div>
               <button
                 onClick={() => setShowOfferLetterModal(false)}
-                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors border border-transparent hover:border-slate-700 cursor-pointer"
+                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors border border-transparent hover:border-slate-700 cursor-pointer shrink-0"
                 title="Close Desk"
               >
                 <X className="w-5 h-5" />
@@ -824,34 +905,34 @@ export default function PlacementRecordsView({ currentUser }) {
             </div>
 
             {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4 text-xs relative z-10">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-5 space-y-4 text-xs relative z-10">
               
               {/* Document Clearance Card */}
               <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-700/70 space-y-4 shadow-xl">
                 
                 {/* Company & Compensation Banner */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-base shadow-inner">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-base shadow-inner shrink-0">
                       <Building2 className="w-5 h-5" />
                     </div>
-                    <div>
-                      <h4 className="text-lg font-bold text-white font-heading tracking-wide">
+                    <div className="min-w-0">
+                      <h4 className="text-lg font-bold text-white font-heading tracking-wide truncate">
                         {selectedOfferRecord.companyName}
                       </h4>
-                      <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                      <p className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
                         <span>Institutional Employment Offer Reference</span>
-                        <span className="w-1 h-1 rounded-full bg-slate-600"></span>
+                        <span className="w-1 h-1 rounded-full bg-slate-600 hidden sm:inline-block"></span>
                         <span className="text-emerald-400 font-medium">Campus Recruiter</span>
                       </p>
                     </div>
                   </div>
 
-                  <div className="sm:text-right bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2 rounded-xl self-start sm:self-auto shadow-sm">
-                    <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                  <div className="sm:text-right bg-emerald-500/10 border border-emerald-500/25 px-4 py-2.5 rounded-xl self-start sm:self-auto shadow-sm shrink-0">
+                    <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block whitespace-nowrap">
                       Annual CTC Package
                     </span>
-                    <span className="text-xl font-black text-emerald-400 font-heading">
+                    <span className="text-xl font-black text-emerald-400 font-heading whitespace-nowrap">
                       ₹ {selectedOfferRecord.packageLpa} LPA
                     </span>
                   </div>
@@ -859,57 +940,57 @@ export default function PlacementRecordsView({ currentUser }) {
 
                 {/* Candidate & Role Grid (4 Tiles) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-start gap-3">
+                  <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-center gap-3">
                     <div className="p-2 rounded-lg bg-white/[0.06] text-slate-300 shrink-0">
                       <User className="w-4 h-4 text-cyan-400" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-slate-400 text-[10px] font-semibold uppercase tracking-wider block">
                         Candidate Scholar
                       </span>
-                      <strong className="text-white text-sm block mt-0.5">
+                      <strong className="text-white text-sm block mt-0.5 truncate">
                         {selectedOfferRecord.studentName}
                       </strong>
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-start gap-3">
+                  <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-center gap-3">
                     <div className="p-2 rounded-lg bg-white/[0.06] text-slate-300 shrink-0">
                       <GraduationCap className="w-4 h-4 text-emerald-400" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-slate-400 text-[10px] font-semibold uppercase tracking-wider block">
                         Roll Number / Dept
                       </span>
-                      <strong className="text-cyan-300 text-sm block mt-0.5">
+                      <strong className="text-cyan-300 text-sm block mt-0.5 truncate">
                         {selectedOfferRecord.rollNumber} ({selectedOfferRecord.branch})
                       </strong>
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-start gap-3">
+                  <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-center gap-3">
                     <div className="p-2 rounded-lg bg-white/[0.06] text-slate-300 shrink-0">
                       <Briefcase className="w-4 h-4 text-amber-400" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-slate-400 text-[10px] font-semibold uppercase tracking-wider block">
                         Designation / Role
                       </span>
-                      <span className="text-slate-100 font-semibold text-xs block mt-0.5">
+                      <span className="text-slate-100 font-semibold text-xs block mt-0.5 truncate">
                         {selectedOfferRecord.jobTitle}
                       </span>
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-start gap-3">
+                  <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50 flex items-center gap-3">
                     <div className="p-2 rounded-lg bg-white/[0.06] text-slate-300 shrink-0">
                       <MapPin className="w-4 h-4 text-rose-400" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-slate-400 text-[10px] font-semibold uppercase tracking-wider block">
                         Reporting Location
                       </span>
-                      <span className="text-slate-100 font-semibold text-xs block mt-0.5">
+                      <span className="text-slate-100 font-semibold text-xs block mt-0.5 truncate">
                         {selectedOfferRecord.workLocation}
                       </span>
                     </div>
@@ -917,33 +998,33 @@ export default function PlacementRecordsView({ currentUser }) {
                 </div>
 
                 {/* Timeline & Metadata */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-800/40 border border-slate-700/40">
-                    <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
-                    <div className="text-[11px]">
-                      <span className="text-slate-400">Offer Release Date: </span>
-                      <strong className="text-white ml-1">{selectedOfferRecord.offerDate}</strong>
-                    </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800/40 border border-slate-700/40 text-[11px]">
+                    <span className="flex items-center gap-2 text-slate-400 whitespace-nowrap">
+                      <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+                      Offer Release Date
+                    </span>
+                    <strong className="text-white font-mono whitespace-nowrap">{selectedOfferRecord.offerDate}</strong>
                   </div>
 
-                  <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-800/40 border border-slate-700/40">
-                    <Clock className="w-4 h-4 text-slate-400 shrink-0" />
-                    <div className="text-[11px]">
-                      <span className="text-slate-400">Anticipated Joining: </span>
-                      <strong className="text-white ml-1">{selectedOfferRecord.joiningDate}</strong>
-                    </div>
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800/40 border border-slate-700/40 text-[11px]">
+                    <span className="flex items-center gap-2 text-slate-400 whitespace-nowrap">
+                      <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                      Anticipated Joining
+                    </span>
+                    <strong className="text-white font-mono whitespace-nowrap">{selectedOfferRecord.joiningDate}</strong>
                   </div>
                 </div>
 
                 {/* Document URL / Digital Clearance Chip */}
-                <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60 flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="p-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 shrink-0">
+                <div className="px-3.5 py-3 rounded-xl bg-slate-800/50 border border-slate-700/60 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 shrink-0">
                       <FileText className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <span className="text-slate-400 text-[10px] block font-semibold">Verified Digital Document URL</span>
-                      <span className="text-emerald-400 text-[11px] font-mono truncate block">
+                      <span className="text-slate-400 text-[10px] block font-semibold uppercase tracking-wider">Verified Digital Document URL</span>
+                      <span className="text-emerald-400 text-[11px] font-mono truncate block mt-0.5">
                         {selectedOfferRecord.offerLetterUrl}
                       </span>
                     </div>
@@ -951,7 +1032,7 @@ export default function PlacementRecordsView({ currentUser }) {
                   <button
                     type="button"
                     onClick={() => handleDownloadOfferLetter(selectedOfferRecord)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-600/50 text-[11px] font-medium flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-slate-700/60 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-600/60 text-[11px] font-medium flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
                     title="View Document"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -963,21 +1044,21 @@ export default function PlacementRecordsView({ currentUser }) {
 
               {/* Status & Verification Badges */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-900/90 border border-slate-700/70 text-xs shadow-md">
-                  <span className="text-slate-400 font-medium">Candidate Status:</span>
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-slate-900/90 border border-slate-700/70 text-xs shadow-md">
+                  <span className="text-slate-400 font-medium whitespace-nowrap">Candidate Status:</span>
+                  <div className="flex items-center shrink-0">
                     {selectedOfferRecord.status === 'ACCEPTED' ? (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-xs">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-[11px] whitespace-nowrap">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         ACCEPTED
                       </span>
                     ) : selectedOfferRecord.status === 'DECLINED' ? (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-xs">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-[11px] whitespace-nowrap">
                         <XCircle className="w-3.5 h-3.5" />
                         DECLINED
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-xs">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-[11px] whitespace-nowrap">
                         <Clock className="w-3.5 h-3.5" />
                         OFFERED (PENDING)
                       </span>
@@ -985,16 +1066,16 @@ export default function PlacementRecordsView({ currentUser }) {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-900/90 border border-slate-700/70 text-xs shadow-md">
-                  <span className="text-slate-400 font-medium">Placement Validation:</span>
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-slate-900/90 border border-slate-700/70 text-xs shadow-md">
+                  <span className="text-slate-400 font-medium whitespace-nowrap">Placement Validation:</span>
+                  <div className="flex items-center shrink-0">
                     {selectedOfferRecord.verificationStatus === 'VERIFIED' ? (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-xs shadow-[0_0_15px_rgba(16,185,129,0.2)]">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-[11px] shadow-[0_0_15px_rgba(16,185,129,0.2)] whitespace-nowrap">
                         <ShieldCheck className="w-3.5 h-3.5" />
                         VERIFIED
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-xs">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-[11px] whitespace-nowrap">
                         <AlertCircle className="w-3.5 h-3.5" />
                         PENDING CLEARANCE
                       </span>
@@ -1004,10 +1085,10 @@ export default function PlacementRecordsView({ currentUser }) {
               </div>
 
               {/* Actions for Students and Officers */}
-              <div className="space-y-3 pt-1">
-                {currentUser?.role === 'Student' && (selectedOfferRecord.studentId === currentUser.id || selectedOfferRecord.rollNumber === currentUser.rollNumber) && selectedOfferRecord.status === 'OFFERED' && (
+              <div className="space-y-3">
+                {currentUser?.role === 'Student' && isOwnOfferRecord(selectedOfferRecord) && selectedOfferRecord.status === 'OFFERED' && (
                   <div className="p-4 rounded-2xl bg-slate-900/90 border border-emerald-500/30 space-y-2 text-xs shadow-md">
-                    <span className="font-bold text-white block flex items-center gap-1.5">
+                    <span className="font-bold text-white flex items-center gap-1.5">
                       <Sparkles className="w-4 h-4 text-emerald-400" />
                       Candidate Decision Action
                     </span>
@@ -1016,7 +1097,7 @@ export default function PlacementRecordsView({ currentUser }) {
                     </p>
                     
                     {!showDeclinePrompt ? (
-                      <div className="flex items-center gap-3 pt-1.5">
+                      <div className="flex flex-wrap items-center gap-3 pt-1.5">
                         <button
                           onClick={handleStudentAcceptOffer}
                           className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-lg shadow-emerald-500/25"
@@ -1061,17 +1142,10 @@ export default function PlacementRecordsView({ currentUser }) {
                   </div>
                 )}
 
-                {/* Read-only notification if viewed by another student */}
-                {currentUser?.role === 'Student' && selectedOfferRecord.studentId !== currentUser.id && selectedOfferRecord.rollNumber !== currentUser.rollNumber && (
-                  <div className="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-700/60 text-xs text-slate-300">
-                    <span className="font-semibold text-cyan-300">Institutional Scholar Document:</span> This record is assigned to <strong className="text-white">{selectedOfferRecord.studentName}</strong>. Digital acceptance or decline actions are strictly reserved for the recipient student.
-                  </div>
-                )}
-
                 {/* Officer & Administrator Verification Controls */}
                 {isOfficerOrAdmin && (
                   <div className="p-4 rounded-2xl bg-slate-900/90 border border-amber-500/30 space-y-2 text-xs shadow-md">
-                    <span className="font-bold text-white block flex items-center gap-1.5">
+                    <span className="font-bold text-white flex items-center gap-1.5">
                       <ShieldCheck className="w-4 h-4 text-amber-400" />
                       Placement Cell Verification Authority
                     </span>
@@ -1099,26 +1173,27 @@ export default function PlacementRecordsView({ currentUser }) {
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-900/95 backdrop-blur-md shrink-0 relative z-10">
+            <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-slate-800 bg-slate-900/95 backdrop-blur-md shrink-0 relative z-10">
               <button
                 type="button"
                 onClick={() => handleDownloadOfferLetter(selectedOfferRecord)}
-                className="px-4.5 py-2.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40 font-semibold text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer hover:shadow-emerald-500/20"
+                className="px-5 py-2.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40 font-semibold text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer hover:shadow-emerald-500/20 whitespace-nowrap"
               >
-                <Download className="w-4 h-4" />
+                <Download className="w-4 h-4 shrink-0" />
                 <span>Download Verified PDF</span>
               </button>
 
               <button
                 onClick={() => setShowOfferLetterModal(false)}
-                className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white font-semibold text-xs border border-slate-700 transition-colors cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white font-semibold text-xs border border-slate-700 transition-colors cursor-pointer whitespace-nowrap"
               >
                 Close Desk
               </button>
             </div>
 
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
     </div>

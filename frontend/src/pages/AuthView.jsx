@@ -442,35 +442,8 @@ export default function AuthView({ onAuthenticated }) {
             </div>
           </form>
         ) : (
-          /* REGISTER FORM (Student Scholar Registration with Email OTP; Officers provisioned by Admin) */
+          /* REGISTER FORM */
           <form onSubmit={handleRegisterSubmit} className="mt-6 space-y-3.5 text-xs">
-            
-            {/* Student Registration Header Banner */}
-            <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-start gap-3">
-              <span className="w-8 h-8 rounded-xl bg-cyan-500/20 flex items-center justify-center text-base shrink-0 mt-0.5">
-                🎓
-              </span>
-              <div className="flex-1">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-cyan-200">Student Scholar Registration</h3>
-                  <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-semibold border border-cyan-500/30">
-                    OTP Protected
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-300 mt-0.5">
-                  Verify your institutional email via live 6-digit OTP to activate your placement profile and job applications.
-                </p>
-              </div>
-            </div>
-
-            {/* Notice for Placement Officers */}
-            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-2.5 text-[11px] text-amber-300/90">
-              <span className="text-sm shrink-0">👔</span>
-              <span>
-                <strong>Placement Officers:</strong> Officer accounts are created directly by Institutional Administrators. Check your email for login credentials.
-              </span>
-            </div>
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-300 font-semibold mb-1">Full Legal Name</label>
