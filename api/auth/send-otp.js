@@ -4,8 +4,12 @@ import nodemailer from 'nodemailer';
 
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
+function cleanEnv(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
 function getSigningSecret(smtpPass) {
-  return process.env.OTP_SECRET || process.env.JWT_SECRET || smtpPass;
+  return cleanEnv(process.env.OTP_SECRET) || cleanEnv(process.env.JWT_SECRET) || smtpPass;
 }
 
 function signToken(payload, secret) {
@@ -86,16 +90,23 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
   }
 
-  const smtpHost = process.env.SPRING_MAIL_HOST || process.env.SMTP_HOST || 'smtp.gmail.com';
-  const smtpPort = Number(process.env.SPRING_MAIL_PORT || process.env.SMTP_PORT || 587);
-  const smtpUser = process.env.SPRING_MAIL_USERNAME || process.env.SMTP_USER;
-  const smtpPass = process.env.SPRING_MAIL_PASSWORD || process.env.SMTP_PASS;
+  const smtpHost = cleanEnv(process.env.SPRING_MAIL_HOST || process.env.SMTP_HOST) || 'smtp.gmail.com';
+  const smtpPort = Number(cleanEnv(process.env.SPRING_MAIL_PORT || process.env.SMTP_PORT) || 587);
+  const smtpUser = cleanEnv(process.env.SPRING_MAIL_USERNAME || process.env.SMTP_USER);
+  // Google displays 16-char App Passwords in 4 groups with spaces — strip any spaces safely
+  const smtpPass = cleanEnv(process.env.SPRING_MAIL_PASSWORD || process.env.SMTP_PASS).replace(/\s+/g, '');
 
-  if (!smtpUser || !smtpPass) {
+  const missing = [];
+  if (!smtpUser) missing.push('SPRING_MAIL_USERNAME');
+  if (!smtpPass) missing.push('SPRING_MAIL_PASSWORD');
+
+  if (missing.length > 0) {
     return res.status(503).json({
       success: false,
       configured: false,
-      message: 'SMTP email credentials are not configured on the server. Set SPRING_MAIL_USERNAME and SPRING_MAIL_PASSWORD in Vercel Environment Variables.'
+      missingVars: missing,
+      vercelEnv: process.env.VERCEL_ENV || 'unknown',
+      message: `Missing server environment variable(s): ${missing.join(', ')}. Verify they are saved for ${process.env.VERCEL_ENV || 'this'} environment on Vercel and redeploy.`
     });
   }
 
@@ -110,6 +121,10 @@ export default async function handler(req, res) {
       host: smtpHost,
       port: smtpPort,
       secure: smtpPort === 465,
+      requireTLS: smtpPort === 587,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 15000,
       auth: {
         user: smtpUser,
         pass: smtpPass
@@ -134,11 +149,17 @@ export default async function handler(req, res) {
       message: `Verification OTP sent to ${email}. Please check your inbox (and Spam/Junk folder).`
     });
   } catch (err) {
-    console.error('[send-otp] Failed to send email:', err?.message || err);
+    console.error('[send-otp] Failed to send email:', err?.code || '', err?.message || err);
+    const code = err?.code || 'SMTP_ERROR';
+    const hint =
+      code === 'EAUTH'
+        ? 'Gmail rejected the username or App Password. Generate a fresh 16-character Google App Password (with 2-Step Verification ON) and update SPRING_MAIL_PASSWORD on Vercel.'
+        : 'Could not deliver OTP email via SMTP. Check Vercel Function Logs and SMTP settings.';
     return res.status(502).json({
       success: false,
       sent: false,
-      message: 'Could not deliver OTP email via SMTP. Verify your Gmail App Password in Vercel Environment Variables.'
+      errorCode: code,
+      message: `${hint} (${code})`
     });
   }
 }

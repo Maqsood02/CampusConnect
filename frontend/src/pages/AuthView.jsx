@@ -45,8 +45,6 @@ export default function AuthView({ onAuthenticated }) {
   const [sendingOtp, setSendingOtp] = useState(false);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
-  const [demoOtpHint, setDemoOtpHint] = useState('');
-  const [otpNotice, setOtpNotice] = useState('');
 
   const handleSendRegisterOtp = async () => {
     if (!email || !email.includes('@')) {
@@ -55,18 +53,11 @@ export default function AuthView({ onAuthenticated }) {
     }
     setError('');
     setSuccessMsg('');
-    setDemoOtpHint('');
-    setOtpNotice('');
     setSendingOtp(true);
     try {
       const res = await api.sendOtp(email, 'REGISTRATION');
       setOtpSent(true);
-      if (res.delivery === 'demo' && res.demoOtp) {
-        setDemoOtpHint(res.demoOtp);
-        setOtpNotice(res.message || 'Live email server is offline. Use the demo code shown below.');
-      } else {
-        setSuccessMsg(res.message || `6-digit verification OTP sent to ${email}. Check your inbox!`);
-      }
+      setSuccessMsg(res.message || `6-digit verification OTP sent to ${email}. Check your inbox!`);
       setOtpCooldown(60);
       const timer = setInterval(() => {
         setOtpCooldown((prev) => {
@@ -86,7 +77,7 @@ export default function AuthView({ onAuthenticated }) {
 
   const handleVerifyRegisterOtp = async () => {
     if (!registerOtp || registerOtp.trim().length < 6) {
-      setError('Please enter the 6-digit verification code.');
+      setError('Please enter the 6-digit verification code sent to your email.');
       return;
     }
     setError('');
@@ -96,8 +87,6 @@ export default function AuthView({ onAuthenticated }) {
       const res = await api.verifyOtp(email, registerOtp.trim(), 'REGISTRATION');
       if (res.verified || res.success) {
         setOtpVerified(true);
-        setDemoOtpHint('');
-        setOtpNotice('');
         setSuccessMsg(`Email ${email} verified successfully! You may now complete account registration.`);
       } else {
         setError('Invalid or expired verification OTP. Please try again.');
@@ -113,8 +102,6 @@ export default function AuthView({ onAuthenticated }) {
     e.preventDefault();
     setError('');
     setSuccessMsg('');
-    setDemoOtpHint('');
-    setOtpNotice('');
     setLoading(true);
 
     if (resetStep === 1) {
@@ -126,12 +113,7 @@ export default function AuthView({ onAuthenticated }) {
       try {
         const res = await api.sendOtp(forgotEmail, 'PASSWORD_RESET');
         setResetStep(2);
-        if (res.delivery === 'demo' && res.demoOtp) {
-          setDemoOtpHint(res.demoOtp);
-          setOtpNotice(res.message || 'Live email server is offline. Use the demo code shown below.');
-        } else {
-          setSuccessMsg(res.message || 'Recovery verification 6-digit code sent to ' + forgotEmail + '. Check your inbox.');
-        }
+        setSuccessMsg(res.message || 'Recovery verification 6-digit code sent to ' + forgotEmail + '. Check your inbox.');
       } catch (err) {
         setError(err.message || 'Failed to send recovery code.');
       } finally {
@@ -250,32 +232,6 @@ export default function AuthView({ onAuthenticated }) {
           <div className="mt-4 p-3 rounded-2xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{successMsg}</span>
-          </div>
-        )}
-
-        {otpNotice && (
-          <div className="mt-4 p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs space-y-1.5">
-            <div className="font-semibold flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>{otpNotice}</span>
-            </div>
-            {demoOtpHint && (
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[11px] text-amber-100/90">
-                  Demo OTP Code: <strong className="font-mono text-sm tracking-widest text-white bg-black/30 px-2 py-0.5 rounded-lg">{demoOtpHint}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isForgotPass) setResetCode(demoOtpHint);
-                    else setRegisterOtp(demoOtpHint);
-                  }}
-                  className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-amber-100 cursor-pointer"
-                >
-                  Auto-fill
-                </button>
-              </div>
-            )}
           </div>
         )}
 
@@ -526,8 +482,6 @@ export default function AuthView({ onAuthenticated }) {
                         setEmail(e.target.value);
                         if (otpVerified) setOtpVerified(false);
                         if (otpSent) setOtpSent(false);
-                        if (demoOtpHint) setDemoOtpHint('');
-                        if (otpNotice) setOtpNotice('');
                       }}
                       className={`w-full glass-input pl-10 pr-3 py-2.5 rounded-xl text-xs text-white transition-all ${
                         otpVerified ? 'border-emerald-500/50 bg-emerald-950/10' : ''

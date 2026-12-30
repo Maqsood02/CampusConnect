@@ -1,8 +1,13 @@
 // Vercel Serverless Function: Stateless HMAC-Verified 6-Digit OTP Checker
 import crypto from 'crypto';
 
+function cleanEnv(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
 function getSigningSecret() {
-  return process.env.OTP_SECRET || process.env.JWT_SECRET || process.env.SPRING_MAIL_PASSWORD || process.env.SMTP_PASS;
+  const smtpPass = cleanEnv(process.env.SPRING_MAIL_PASSWORD || process.env.SMTP_PASS).replace(/\s+/g, '');
+  return cleanEnv(process.env.OTP_SECRET) || cleanEnv(process.env.JWT_SECRET) || smtpPass;
 }
 
 function verifyToken(token, secret) {

@@ -378,64 +378,37 @@ export const api = {
     const cleanEmail = email.trim().toLowerCase();
     const safePurpose = String(purpose || 'REGISTRATION').toUpperCase();
     const tokenKey = `cpms_otp_token_${cleanEmail}_${safePurpose}`;
-    const demoKey = `cpms_otp_${cleanEmail}_${safePurpose}`;
 
-    try {
-      const res = await fetch(apiUrl('/api/auth/send-otp'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, purpose: safePurpose })
-      });
-      const contentType = res.headers.get('content-type') || '';
+    const res = await fetch(apiUrl('/api/auth/send-otp'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, purpose: safePurpose })
+    });
+    const contentType = res.headers.get('content-type') || '';
 
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        if (data.otpToken) {
-          sessionStorage.setItem(tokenKey, data.otpToken);
-        }
-        sessionStorage.removeItem(demoKey);
-        return {
-          success: true,
-          delivery: 'email',
-          message: data.message || `6-digit OTP sent to ${cleanEmail}. Check your inbox (and Spam folder).`
-        };
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (data.otpToken) {
+        sessionStorage.setItem(tokenKey, data.otpToken);
       }
-
-      if (contentType.includes('application/json')) {
-        const errData = await res.json().catch(() => ({}));
-        // Real SMTP failure (e.g. bad Gmail App Password) -> report error honestly
-        if (res.status === 400 || res.status === 502) {
-          throw new Error(errData.message || 'Failed to send OTP email via SMTP.');
-        }
-        // 503 = SMTP env vars not configured yet on Vercel
-        if (res.status === 503 || errData.configured === false) {
-          const demoCode = String(Math.floor(100000 + Math.random() * 900000));
-          sessionStorage.setItem(demoKey, demoCode);
-          sessionStorage.removeItem(tokenKey);
-          return {
-            success: true,
-            delivery: 'demo',
-            demoOtp: demoCode,
-            message: 'Email SMTP is not configured on the server yet. Use the demo verification code shown below.'
-          };
-        }
-      }
-    } catch (err) {
-      if (state.isLiveBackend || /SMTP|valid email/i.test(err?.message || '')) {
-        throw err;
-      }
+      return {
+        success: true,
+        delivery: 'email',
+        message: data.message || `6-digit OTP sent to ${cleanEmail}. Check your inbox (and Spam/Junk folder).`
+      };
     }
 
-    // No backend / static host fallback: never pretend an email was sent
-    const demoCode = String(Math.floor(100000 + Math.random() * 900000));
-    sessionStorage.setItem(demoKey, demoCode);
-    sessionStorage.removeItem(tokenKey);
-    return {
-      success: true,
-      delivery: 'demo',
-      demoOtp: demoCode,
-      message: 'Live email server is offline (no email was sent). Use the demo verification code shown below.'
-    };
+    if (contentType.includes('application/json')) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(
+        errData.message ||
+          'Unable to send OTP email. Ensure SPRING_MAIL_USERNAME and SPRING_MAIL_PASSWORD are configured in Vercel Environment Variables.'
+      );
+    }
+
+    throw new Error(
+      'OTP email service is unreachable. Ensure the API endpoints are deployed with SMTP environment variables configured.'
+    );
   },
 
   async verifyOtp(email, otp, purpose = 'REGISTRATION') {
@@ -443,42 +416,25 @@ export const api = {
     const cleanEmail = email.trim().toLowerCase();
     const safePurpose = String(purpose || 'REGISTRATION').toUpperCase();
     const tokenKey = `cpms_otp_token_${cleanEmail}_${safePurpose}`;
-    const demoKey = `cpms_otp_${cleanEmail}_${safePurpose}`;
     const otpToken = sessionStorage.getItem(tokenKey) || '';
 
-    // Check demo code first if running in explicit demo fallback mode
-    const demoStored = sessionStorage.getItem(demoKey);
-    if (demoStored && !otpToken) {
-      if (demoStored === otp.trim()) {
-        sessionStorage.removeItem(demoKey);
-        return { success: true, verified: true, message: 'Email verified successfully (demo mode).' };
-      }
-      throw new Error('Incorrect 6-digit verification code. Please check the code shown above.');
+    const res = await fetch(apiUrl('/api/auth/verify-otp'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, otp: otp.trim(), purpose: safePurpose, otpToken })
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      sessionStorage.removeItem(tokenKey);
+      return { success: true, verified: true, message: data.message || 'Email verified successfully.' };
+    }
+    if (contentType.includes('application/json')) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Invalid or expired OTP code.');
     }
 
-    try {
-      const res = await fetch(apiUrl('/api/auth/verify-otp'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, otp: otp.trim(), purpose: safePurpose, otpToken })
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = await res.json();
-        sessionStorage.removeItem(tokenKey);
-        return { success: true, verified: true, message: data.message || 'Email verified successfully.' };
-      }
-      if (contentType.includes('application/json')) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.message || 'Invalid or expired OTP code.');
-      }
-    } catch (err) {
-      if (state.isLiveBackend || otpToken || /Invalid|Incorrect|expired/i.test(err?.message || '')) {
-        throw err;
-      }
-    }
-
-    throw new Error('Invalid or expired OTP code. Please click Resend Code and try again.');
+    throw new Error('OTP verification service is unreachable. Please try again later.');
   },
 
   async resetPasswordWithOtp(email, otp, newPassword) {
