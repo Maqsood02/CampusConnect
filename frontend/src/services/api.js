@@ -25,6 +25,8 @@ const STORAGE_KEY_APTITUDE = 'cpms_aptitude_questions';
 const STORAGE_KEY_PLACEMENTS = 'cpms_placement_records';
 const STORAGE_KEY_COMPANY_HISTORIES = 'cpms_company_histories';
 const STORAGE_KEY_AUDIT_LOGS = 'cpms_audit_logs';
+const STORAGE_KEY_SENT_ELIGIBILITY = 'cpms_eligibility_emails_sent';
+const inFlightEligibilityNotifications = new Set();
 const STORAGE_KEY_REGISTERED_USERS = 'cpms_registered_users';
 
 const INITIAL_AUDIT_LOGS = [
@@ -97,6 +99,57 @@ let state = {
 
 const API_BASE = (import.meta.env?.VITE_API_URL || '').replace(/\/+$/, '');
 const apiUrl = (path) => `${API_BASE}${path}`;
+
+// Normalize full department names & aliases (e.g. "Computer Science & Engineering" -> "CSE")
+export function normalizeBranchCode(rawBranch = '') {
+  const s = String(rawBranch || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+
+  if (/^(all|any|all branches|open to all)$/.test(s)) return 'ALL';
+  if (/^(cse|cs|cs e|b tech cse|be cse|comp sci|computer science|computer science and engineering|computer engineering)$/.test(s) || /\bcomputer science\b|\bcomp(uter)? sci\b|\bcse\b/.test(s)) {
+    return 'CSE';
+  }
+  if (/^(it|ise|info tech|information technology|information science|information science and engineering)$/.test(s) || /\binformation technology\b|\binformation science\b/.test(s)) {
+    return 'IT';
+  }
+  if (/^(ece|electronics|electronics and communication|electronics and communication engineering|electronics and telecommunication|entc)$/.test(s) || /\belectronics and comm\b|\bece\b/.test(s)) {
+    return 'ECE';
+  }
+  if (/^(eee|ee|electrical|electrical and electronics|electrical and electronics engineering|electrical engineering)$/.test(s) || /\belectrical\b|\beee\b/.test(s)) {
+    return 'EEE';
+  }
+  if (/^(me|mech|mechanical|mechanical engineering)$/.test(s) || /\bmechanical\b/.test(s)) {
+    return 'ME';
+  }
+  if (/^(ce|civil|civil engineering)$/.test(s) || /\bcivil\b/.test(s)) {
+    return 'CE';
+  }
+  if (/^(aiml|ai ml|ai and ml|artificial intelligence|artificial intelligence and machine learning|machine learning)$/.test(s)) {
+    return 'AIML';
+  }
+  if (/^(ds|data science|aids|ai and ds|artificial intelligence and data science)$/.test(s)) {
+    return 'DS';
+  }
+  return s.toUpperCase();
+}
+
+function isBranchAllowed(studentBranch, allowedBranches = []) {
+  if (!Array.isArray(allowedBranches) || allowedBranches.length === 0) return true;
+  const studentCode = normalizeBranchCode(studentBranch);
+  const studentLower = String(studentBranch || '').trim().toLowerCase();
+  if (!studentCode && !studentLower) return false;
+
+  return allowedBranches.some((allowed) => {
+    const allowedCode = normalizeBranchCode(allowed);
+    const allowedLower = String(allowed || '').trim().toLowerCase();
+    return allowedCode === 'ALL' || allowedCode === studentCode || allowedLower === studentLower;
+  });
+}
 
 
 const listeners = new Set();
@@ -515,20 +568,152 @@ export const api = {
     return getStored('cpms_officers', [state.officer]);
   },
 
-  async notifyEligibleStudents(driveId) {
-    try {
-      const res = await requestWithAuth(`/api/drives/${driveId}/notify-eligible`, {
-        method: 'POST'
-      });
-      if (res.ok) {
-        return await res.json();
+  hasSentDriveNotification(driveId, email) {
+    if (!driveId || !email) return false;
+    const sentMap = getStored(STORAGE_KEY_SENT_ELIGIBILITY, {});
+    return Boolean(sentMap[`${driveId}:${String(email).trim().toLowerCase()}`]);
+  },
+
+  async notifyEligibleStudents(driveId, options = {}) {
+    const {
+      driveOverride = null,
+      targetStudents = null,
+      force = false,
+      includeIneligibleInBranch = false
+    } = options;
+    const drive = driveOverride || state.drives.find(d => d.id === driveId);
+
+    if (state.isLiveBackend) {
+      try {
+        const res = await requestWithAuth(`/api/drives/${driveId}/notify-eligible`, {
+          method: 'POST',
+          body: JSON.stringify({ includeIneligibleInBranch })
+        });
+        if (res.ok) {
+          return await res.json();
+        }
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || err.error || 'Failed to dispatch drive notifications.');
+      } catch (err) {
+        if (state.isLiveBackend) throw err;
       }
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || err.error || 'Failed to dispatch eligibility notifications.');
-    } catch (err) {
-      if (state.isLiveBackend) throw err;
-      return { success: true, notifiedCount: 4, message: 'Simulated eligibility notifications dispatched.' };
     }
+
+    if (!drive) {
+      return { success: false, notifiedCount: 0, message: 'Drive not found.' };
+    }
+
+    const candidates = Array.isArray(targetStudents) ? targetStudents : state.students;
+    const sentMap = getStored(STORAGE_KEY_SENT_ELIGIBILITY, {});
+
+    const toNotify = candidates.filter((student) => {
+      const email = String(student?.email || '').trim().toLowerCase();
+      if (!email) return false;
+      const studentBranch = student.branch || student.department || '';
+      const allowedBranches = drive.criteria?.allowedBranches || [];
+      if (allowedBranches.length > 0 && !isBranchAllowed(studentBranch, allowedBranches)) {
+        return false;
+      }
+      if (!includeIneligibleInBranch) {
+        const evalRes = this.evaluateEligibility({ ...student, role: 'Student' }, drive);
+        if (!evalRes.eligible) return false;
+      }
+      const key = `${drive.id}:${email}`;
+      if (!force && (sentMap[key] || inFlightEligibilityNotifications.has(key))) {
+        return false;
+      }
+      return true;
+    });
+
+    if (toNotify.length === 0) {
+      return {
+        success: true,
+        notifiedCount: 0,
+        message: includeIneligibleInBranch
+          ? 'No new students in matching branches need notification for this drive.'
+          : 'All eligible students have already been notified for this drive.'
+      };
+    }
+
+    // Reserve keys in-flight to prevent duplicate dispatches (e.g. React StrictMode double effect)
+    toNotify.forEach((s) => inFlightEligibilityNotifications.add(`${drive.id}:${String(s.email).trim().toLowerCase()}`));
+
+    try {
+      const res = await fetch(apiUrl('/api/drives/notify-eligible'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drive, students: toNotify, includeIneligibleInBranch })
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        const delivered = Array.isArray(data.notifiedEmails) ? data.notifiedEmails : [];
+        if (delivered.length > 0) {
+          const updatedSent = getStored(STORAGE_KEY_SENT_ELIGIBILITY, {});
+          delivered.forEach((email) => {
+            updatedSent[`${drive.id}:${String(email).trim().toLowerCase()}`] = new Date().toISOString();
+          });
+          setStored(STORAGE_KEY_SENT_ELIGIBILITY, updatedSent);
+          this.addNotification({
+            title: `Drive Alert Sent: ${drive.companyName}`,
+            message: `Emailed ${delivered.length} student(s) in matching branches (${data.eligibleCount ?? delivered.length} eligible, ${data.ineligibleCount ?? 0} ineligible) for ${drive.jobTitle}.`,
+            type: 'eligibility'
+          });
+        }
+        return data;
+      }
+      const errData = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
+      return {
+        success: false,
+        notifiedCount: 0,
+        message: errData.message || 'Drive email notification service is unavailable.'
+      };
+    } catch (err) {
+      return {
+        success: false,
+        notifiedCount: 0,
+        message: err?.message || 'Could not reach drive email notification service.'
+      };
+    } finally {
+      toNotify.forEach((s) => inFlightEligibilityNotifications.delete(`${drive.id}:${String(s.email).trim().toLowerCase()}`));
+    }
+  },
+
+  async autoNotifyStudentEligibleDrives(student) {
+    if (!student || student.role !== 'Student' || !student.email) {
+      return { notifiedDrives: 0, driveTitles: [] };
+    }
+    const cleanEmail = student.email.trim().toLowerCase();
+    // Skip synthetic placeholder demo addresses
+    if (cleanEmail.endsWith('@cpms.edu') || cleanEmail.endsWith('@university.edu') || cleanEmail.endsWith('@example.com')) {
+      return { notifiedDrives: 0, driveTitles: [] };
+    }
+
+    const sentMap = getStored(STORAGE_KEY_SENT_ELIGIBILITY, {});
+    const openDrives = state.drives.filter((d) => !d.status || d.status === 'OPEN');
+    const newlyEligible = openDrives.filter((drive) => {
+      const key = `${drive.id}:${cleanEmail}`;
+      if (sentMap[key] || inFlightEligibilityNotifications.has(key)) return false;
+      return this.evaluateEligibility(student, drive).eligible;
+    });
+
+    if (newlyEligible.length === 0) {
+      return { notifiedDrives: 0, driveTitles: [] };
+    }
+
+    const notifiedTitles = [];
+    for (const drive of newlyEligible) {
+      const res = await this.notifyEligibleStudents(drive.id, {
+        driveOverride: drive,
+        targetStudents: [student],
+        force: false
+      });
+      if (res?.notifiedCount > 0) {
+        notifiedTitles.push(`${drive.companyName} (${drive.jobTitle})`);
+      }
+    }
+
+    return { notifiedDrives: notifiedTitles.length, driveTitles: notifiedTitles };
   },
 
   async sendTestEmail(to, subject, message) {
@@ -556,23 +741,38 @@ export const api = {
 
     const cleanEmail = userData.email.trim().toLowerCase();
 
-    try {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...userData, email: cleanEmail })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        state.currentUser = data.user;
-        state.token = data.token;
-        setStored(STORAGE_KEY_USER, state.currentUser);
-        localStorage.setItem(STORAGE_KEY_TOKEN, state.token);
+    // Only call backend /api/auth/register when a full database-backed server is live (prevents 404 on Vercel serverless-OTP mode)
+    if (state.isLiveBackend) {
+      try {
+        const res = await fetch(apiUrl('/api/auth/register'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...userData, email: cleanEmail })
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          state.currentUser = data.user;
+          state.token = data.token;
+          setStored(STORAGE_KEY_USER, state.currentUser);
+          localStorage.setItem(STORAGE_KEY_TOKEN, state.token);
+          notifyListeners();
+          return { success: true, user: data.user };
+        }
+        if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+          state.isLiveBackend = false;
+          notifyListeners();
+        } else if (res.status === 400 || res.status === 409) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.message || 'Registration failed.');
+        }
+      } catch (err) {
+        if (state.isLiveBackend && err?.message && /already exists|failed/i.test(err.message)) {
+          throw err;
+        }
+        state.isLiveBackend = false;
         notifyListeners();
-        return { success: true, user: data.user };
       }
-    } catch {
-      // Fall through to local simulation
     }
 
     const regUsers = getStored(STORAGE_KEY_REGISTERED_USERS, []);
@@ -582,17 +782,20 @@ export const api = {
     }
 
     const role = userData.role || 'Student';
+    const rawDepartment = userData.department || userData.branch || 'CSE';
+    const normalizedBranch = normalizeBranchCode(userData.branch || rawDepartment) || 'CSE';
     const newUser = {
       id: 'usr-' + Date.now(),
       fullName: userData.fullName || 'User',
       email: cleanEmail,
       password: userData.password,
       role: role,
-      department: userData.department || userData.branch || 'CSE',
-      branch: userData.branch || userData.department || 'CSE',
-      rollNumber: userData.rollNumber || (role === 'Student' ? `2026CSE${Math.floor(100 + Math.random() * 900)}` : ''),
+      department: rawDepartment,
+      branch: normalizedBranch,
+      rollNumber: userData.rollNumber || (role === 'Student' ? `2026${normalizedBranch}${Math.floor(100 + Math.random() * 900)}` : ''),
       officerCode: userData.officerCode || (role === 'Placement Officer' ? `TPO-HQ-${Math.floor(10 + Math.random() * 90)}` : ''),
       cgpa: parseFloat(userData.cgpa) || 8.5,
+      activeBacklogs: parseInt(userData.activeBacklogs, 10) || 0,
       graduationYear: parseInt(userData.graduationYear, 10) || 2026,
       avatarUrl: `https://ui-avatars.com/api/?name=${encodeURIComponent(userData.fullName || 'User')}&background=ff7849&color=fff`,
       skills: ['Problem Solving', 'Data Structures', 'Communication'],
@@ -616,6 +819,12 @@ export const api = {
     setStored(STORAGE_KEY_USER, state.currentUser);
     localStorage.setItem(STORAGE_KEY_TOKEN, state.token);
     notifyListeners();
+
+    // Automatically run eligibility check & email newly registered student for matching open drives
+    if (role === 'Student') {
+      this.autoNotifyStudentEligibleDrives(newUser).catch(() => {});
+    }
+
     return { success: true, user: newUser };
   },
 
@@ -664,6 +873,15 @@ export const api = {
     }
     setStored(STORAGE_KEY_USER, state.currentUser);
     notifyListeners();
+
+    // Automatically re-check eligibility & email student if academic criteria fields changed
+    if (
+      state.currentUser.role === 'Student' &&
+      ('cgpa' in updatedFields || 'branch' in updatedFields || 'department' in updatedFields || 'activeBacklogs' in updatedFields || 'graduationYear' in updatedFields)
+    ) {
+      this.autoNotifyStudentEligibleDrives(state.currentUser).catch(() => {});
+    }
+
     return state.currentUser;
   },
 
@@ -746,19 +964,26 @@ export const api = {
       return { eligible: true, reasons: [] };
     }
     const reasons = [];
-    const crit = drive.criteria || {};
+    const crit = drive?.criteria || {};
+    const studentCgpa = Number(student.cgpa ?? 0);
+    const minCgpa = Number(crit.minCgpa ?? 0);
+    const studentBacklogs = Number(student.activeBacklogs ?? 0);
+    const maxBacklogs = typeof crit.maxBacklogs === 'number' ? crit.maxBacklogs : Number(crit.maxBacklogs);
+    const studentBranch = student.branch || student.department || '';
+    const studentGradYear = student.graduationYear != null ? Number(student.graduationYear) : null;
+    const reqGradYear = crit.graduationYear != null ? Number(crit.graduationYear) : null;
 
-    if (crit.minCgpa && student.cgpa < crit.minCgpa) {
-      reasons.push(`Minimum CGPA required is ${crit.minCgpa.toFixed(2)} (Your CGPA: ${student.cgpa.toFixed(2)})`);
+    if (minCgpa > 0 && studentCgpa < minCgpa) {
+      reasons.push(`Minimum CGPA required is ${minCgpa.toFixed(2)} (Your CGPA: ${studentCgpa.toFixed(2)})`);
     }
-    if (crit.allowedBranches && crit.allowedBranches.length > 0 && !crit.allowedBranches.includes(student.branch)) {
-      reasons.push(`Allowed Branches: ${crit.allowedBranches.join(', ')} (Your branch: ${student.branch})`);
+    if (crit.allowedBranches && crit.allowedBranches.length > 0 && !isBranchAllowed(studentBranch, crit.allowedBranches)) {
+      reasons.push(`Allowed Branches: ${crit.allowedBranches.join(', ')} (Your branch: ${studentBranch || 'Not set'})`);
     }
-    if (typeof crit.maxBacklogs === 'number' && student.activeBacklogs > crit.maxBacklogs) {
-      reasons.push(`Maximum allowed active backlogs is ${crit.maxBacklogs} (You have: ${student.activeBacklogs})`);
+    if (!Number.isNaN(maxBacklogs) && crit.maxBacklogs != null && studentBacklogs > maxBacklogs) {
+      reasons.push(`Maximum allowed active backlogs is ${maxBacklogs} (You have: ${studentBacklogs})`);
     }
-    if (crit.graduationYear && student.graduationYear !== crit.graduationYear) {
-      reasons.push(`Eligible graduation batch: ${crit.graduationYear} (Your batch: ${student.graduationYear})`);
+    if (reqGradYear && studentGradYear && studentGradYear !== reqGradYear) {
+      reasons.push(`Eligible graduation batch: ${reqGradYear} (Your batch: ${studentGradYear})`);
     }
 
     return {
@@ -798,6 +1023,12 @@ export const api = {
       message: `${newDrive.jobTitle} (${newDrive.packageLpa} LPA) posted by Placement Cell.`,
       type: 'drive'
     });
+
+    // Automatically notify ALL students in the drive's respective branches with their Eligible / Not Eligible status
+    this.notifyEligibleStudents(newDrive.id, {
+      driveOverride: newDrive,
+      includeIneligibleInBranch: true
+    }).catch(() => {});
 
     notifyListeners();
     return newDrive;

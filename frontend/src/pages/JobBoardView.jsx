@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Briefcase,
   Search,
@@ -12,7 +12,7 @@ import {
   Plus,
   Mail
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, normalizeBranchCode } from '../services/api';
 
 export default function JobBoardView({
   drives = [],
@@ -26,20 +26,39 @@ export default function JobBoardView({
   const [notifyingDriveId, setNotifyingDriveId] = useState(null);
   const [notifySuccess, setNotifySuccess] = useState('');
 
+  // Automatically email the logged-in student once for every open drive they are eligible for
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'Student') return;
+    let active = true;
+    api.autoNotifyStudentEligibleDrives(currentUser).then((res) => {
+      if (active && res?.notifiedDrives > 0) {
+        setNotifySuccess(
+          `Eligibility alert email sent to ${currentUser.email} for ${res.notifiedDrives} matching drive(s): ${res.driveTitles.join(', ')}.`
+        );
+        setTimeout(() => {
+          if (active) setNotifySuccess('');
+        }, 6000);
+      }
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, currentUser?.email, currentUser?.branch, currentUser?.department, currentUser?.cgpa, currentUser?.activeBacklogs, currentUser?.graduationYear, drives.length]);
+
   const handleNotifyEligible = async (driveId, companyName) => {
     try {
       setNotifyingDriveId(driveId);
-      const res = await api.notifyEligibleStudents(driveId);
-      setNotifySuccess(res.message || `Dispatched eligibility email notifications for ${companyName} via cpms.ac.in@gmail.com!`);
-      setTimeout(() => setNotifySuccess(''), 4500);
+      const res = await api.notifyEligibleStudents(driveId, { force: true, includeIneligibleInBranch: true });
+      setNotifySuccess(res.message || `Dispatched branch & eligibility notifications for ${companyName}!`);
+      setTimeout(() => setNotifySuccess(''), 6000);
     } catch (err) {
-      alert(err.message || 'Failed to dispatch eligibility notifications.');
+      alert(err.message || 'Failed to dispatch drive notifications.');
     } finally {
       setNotifyingDriveId(null);
     }
   };
 
-  const branches = ['ALL', 'CSE', 'ECE', 'MECH', 'EEE'];
+  const branches = ['ALL', 'CSE', 'IT', 'ECE', 'ME', 'EEE'];
 
   const filteredDrives = drives.filter(drive => {
     const matchesSearch =
@@ -49,7 +68,11 @@ export default function JobBoardView({
 
     const matchesBranch =
       selectedBranch === 'ALL' ||
-      (drive.criteria?.allowedBranches && drive.criteria.allowedBranches.includes(selectedBranch));
+      (drive.criteria?.allowedBranches &&
+        drive.criteria.allowedBranches.some((b) => {
+          const code = normalizeBranchCode(b);
+          return code === 'ALL' || code === normalizeBranchCode(selectedBranch);
+        }));
 
     const driveLpa = parseFloat(drive.packageLpa) || 0;
     const matchesCtc = driveLpa >= minCtc;
@@ -249,9 +272,11 @@ export default function JobBoardView({
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Eligible to Apply</span>
                           </div>
-                          <span className="text-[10px] text-cyan-300 bg-cyan-950/40 px-2 py-0.5 rounded-full border border-cyan-500/30 flex items-center gap-1">
-                            <Mail className="w-3 h-3 text-cyan-400" /> Mail Alert Sent
-                          </span>
+                          {api.hasSentDriveNotification(drive.id, currentUser?.email) && (
+                            <span className="text-[10px] text-cyan-300 bg-cyan-950/40 px-2 py-0.5 rounded-full border border-cyan-500/30 flex items-center gap-1">
+                              <Mail className="w-3 h-3 text-cyan-400" /> Mail Sent
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <div className="flex items-center gap-1.5 text-xs text-rose-400 font-semibold" title={reasons.join(' | ')}>
@@ -279,10 +304,10 @@ export default function JobBoardView({
                         onClick={() => handleNotifyEligible(drive.id, drive.companyName)}
                         disabled={notifyingDriveId === drive.id}
                         className="px-3 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        title="Send email notification to all students matching this drive's eligibility criteria"
+                        title="Send email notification with eligibility status to all students in this drive's allowed branches"
                       >
                         <Mail className="w-3.5 h-3.5" />
-                        <span>{notifyingDriveId === drive.id ? 'Sending...' : 'Notify Eligible'}</span>
+                        <span>{notifyingDriveId === drive.id ? 'Sending...' : 'Notify Branch'}</span>
                       </button>
                     )}
 

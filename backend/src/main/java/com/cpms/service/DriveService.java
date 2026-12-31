@@ -140,6 +140,40 @@ public class DriveService {
         return notifiedCount;
     }
 
+    private String normalizeBranchCode(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String s = raw.toLowerCase()
+                .replace("&", " and ")
+                .replaceAll("[^a-z0-9\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (s.matches("^(all|any|all branches|open to all)$")) return "ALL";
+        if (s.matches(".*\\b(computer science|comp sci|cse)\\b.*") || s.equals("cs") || s.equals("cs e")) return "CSE";
+        if (s.matches(".*\\b(information technology|information science|info tech|ise)\\b.*") || s.equals("it")) return "IT";
+        if (s.matches(".*\\b(electronics and comm|ece|entc)\\b.*") || s.equals("electronics")) return "ECE";
+        if (s.matches(".*\\b(electrical|eee)\\b.*") || s.equals("ee")) return "EEE";
+        if (s.matches(".*\\b(mechanical|mech)\\b.*") || s.equals("me")) return "ME";
+        if (s.matches(".*\\b(civil)\\b.*") || s.equals("ce")) return "CE";
+        if (s.matches(".*\\b(artificial intelligence and machine learning|aiml|ai ml|ai and ml|machine learning)\\b.*")) return "AIML";
+        if (s.matches(".*\\b(data science|aids|ai and ds)\\b.*") || s.equals("ds")) return "DS";
+        return s.toUpperCase();
+    }
+
+    private boolean isBranchAllowed(String studentBranch, List<String> allowedBranches) {
+        if (allowedBranches == null || allowedBranches.isEmpty()) return true;
+        String studentCode = normalizeBranchCode(studentBranch);
+        String studentLower = studentBranch == null ? "" : studentBranch.trim().toLowerCase();
+        for (String allowed : allowedBranches) {
+            if (allowed == null) continue;
+            String allowedCode = normalizeBranchCode(allowed);
+            if ("ALL".equals(allowedCode) || (!studentCode.isEmpty() && allowedCode.equals(studentCode))
+                    || allowed.trim().toLowerCase().equals(studentLower)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public Map<String, Object> evaluateEligibility(Student student, RecruitmentDrive drive) {
         Map<String, Object> result = new HashMap<>();
         List<String> reasons = new ArrayList<>();
@@ -157,7 +191,7 @@ public class DriveService {
         }
 
         if (crit.getAllowedBranches() != null && !crit.getAllowedBranches().isEmpty() &&
-                student.getBranch() != null && !crit.getAllowedBranches().contains(student.getBranch())) {
+                student.getBranch() != null && !isBranchAllowed(student.getBranch(), crit.getAllowedBranches())) {
             reasons.add("Allowed branches: " + String.join(", ", crit.getAllowedBranches()) + " (Your branch: " + student.getBranch() + ")");
         }
 
