@@ -66,6 +66,7 @@ public class SecurityConfig {
 
                 // Officer and Admin Operations
                 .requestMatchers(HttpMethod.POST, "/api/drives/**").hasAnyRole("OFFICER", "ADMIN")
+                .requestMatchers(HttpMethod.DELETE, "/api/drives/**").hasAnyRole("OFFICER", "ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/students/*/verify").hasAnyRole("OFFICER", "ADMIN")
                 .requestMatchers(HttpMethod.POST, "/api/interviews/**").hasAnyRole("OFFICER", "ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/interviews/**").hasAnyRole("OFFICER", "ADMIN")

@@ -49,6 +49,17 @@ public class DriveService {
                 .orElseThrow(() -> new RuntimeException("Drive not found with ID: " + id));
     }
 
+    public void deleteDrive(String id) {
+        RecruitmentDrive drive = getDriveById(id);
+        driveRepository.delete(drive);
+        notificationRepository.save(Notification.builder()
+                .title("Drive Removed: " + drive.getCompanyName())
+                .message(drive.getJobTitle() + " drive has been deleted by the Placement Cell.")
+                .type("drive")
+                .createdAt(Instant.now())
+                .build());
+    }
+
     public RecruitmentDrive createDrive(DriveRequest req) {
         String tier = "Core";
         if (req.getPackageLpa() != null) {

@@ -677,17 +677,35 @@ export default function OfficerDeskView({
                 <div><strong className="text-white">Timeline:</strong> Drive on {drive.driveDate} • Deadline: {drive.deadline}</div>
               </div>
 
-              <div className="pt-2 flex items-center justify-between border-t border-white/10">
+              <div className="pt-2 flex items-center justify-between gap-2 border-t border-white/10">
                 <span className="text-xs text-slate-400">Status: <strong className="text-emerald-400">{drive.status}</strong></span>
-                <button
-                  onClick={() => {
-                    setSelectedDriveFilter(drive.id);
-                    setActiveSubTab('pipeline');
-                  }}
-                  className="text-xs text-cyan-300 hover:text-cyan-200 font-semibold"
-                >
-                  View Drive Applicants &rarr;
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => {
+                      setSelectedDriveFilter(drive.id);
+                      setActiveSubTab('pipeline');
+                    }}
+                    className="text-xs text-cyan-300 hover:text-cyan-200 font-semibold cursor-pointer"
+                  >
+                    View Drive Applicants &rarr;
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`Delete "${drive.companyName} — ${drive.jobTitle}"? This will remove the drive permanently.`)) return;
+                      try {
+                        await api.deleteDrive(drive.id);
+                      } catch (err) {
+                        alert(err.message || 'Failed to delete drive.');
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/35 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                    title="Delete posted drive"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                </div>
               </div>
             </div>
           ))}

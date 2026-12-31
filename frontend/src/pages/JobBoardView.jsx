@@ -10,7 +10,8 @@ import {
   Sparkles,
   ArrowUpRight,
   Plus,
-  Mail
+  Mail,
+  Trash2
 } from 'lucide-react';
 import { api, normalizeBranchCode } from '../services/api';
 
@@ -24,6 +25,7 @@ export default function JobBoardView({
   const [selectedBranch, setSelectedBranch] = useState('ALL');
   const [minCtc, setMinCtc] = useState(0);
   const [notifyingDriveId, setNotifyingDriveId] = useState(null);
+  const [deletingDriveId, setDeletingDriveId] = useState(null);
   const [notifySuccess, setNotifySuccess] = useState('');
 
   // Automatically email the logged-in student once for every open drive they are eligible for
@@ -55,6 +57,23 @@ export default function JobBoardView({
       alert(err.message || 'Failed to dispatch drive notifications.');
     } finally {
       setNotifyingDriveId(null);
+    }
+  };
+
+  const handleDeleteDrive = async (drive) => {
+    const confirmed = window.confirm(
+      `Delete "${drive.companyName} — ${drive.jobTitle}"? This will remove the drive from the Job Board.`
+    );
+    if (!confirmed) return;
+    try {
+      setDeletingDriveId(drive.id);
+      const res = await api.deleteDrive(drive.id);
+      setNotifySuccess(res.message || `Deleted ${drive.companyName} drive.`);
+      setTimeout(() => setNotifySuccess(''), 5000);
+    } catch (err) {
+      alert(err.message || 'Failed to delete drive.');
+    } finally {
+      setDeletingDriveId(null);
     }
   };
 
@@ -298,17 +317,28 @@ export default function JobBoardView({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     {(currentUser?.role === 'Placement Officer' || currentUser?.role === 'Administrator') && (
-                      <button
-                        onClick={() => handleNotifyEligible(drive.id, drive.companyName)}
-                        disabled={notifyingDriveId === drive.id}
-                        className="px-3 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        title="Send email notification with eligibility status to all students in this drive's allowed branches"
-                      >
-                        <Mail className="w-3.5 h-3.5" />
-                        <span>{notifyingDriveId === drive.id ? 'Sending...' : 'Notify Branch'}</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={() => handleNotifyEligible(drive.id, drive.companyName)}
+                          disabled={notifyingDriveId === drive.id}
+                          className="px-3 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          title="Send email notification with eligibility status to all students in this drive's allowed branches"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>{notifyingDriveId === drive.id ? 'Sending...' : 'Notify Branch'}</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleDeleteDrive(drive)}
+                          disabled={deletingDriveId === drive.id}
+                          className="p-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/35 transition-all cursor-pointer disabled:opacity-50"
+                          title="Delete posted drive"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
                     )}
 
                     <button

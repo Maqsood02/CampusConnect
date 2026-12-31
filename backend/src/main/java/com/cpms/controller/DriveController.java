@@ -49,4 +49,17 @@ public class DriveController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(java.util.Map.of("success", false, "error", e.getMessage()));
         }
     }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<?> deleteDrive(@PathVariable String id) {
+        try {
+            driveService.deleteDrive(id);
+            return ResponseEntity.ok(java.util.Map.of(
+                    "success", true,
+                    "message", "Recruitment drive deleted successfully."
+            ));
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(java.util.Map.of("success", false, "error", e.getMessage()));
+        }
+    }
 }

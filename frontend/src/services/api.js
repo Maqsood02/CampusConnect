@@ -1034,6 +1034,55 @@ export const api = {
     return newDrive;
   },
 
+  async deleteDrive(driveId) {
+    const drive = state.drives.find(d => d.id === driveId);
+    if (!drive) {
+      throw new Error('Drive not found.');
+    }
+
+    if (state.isLiveBackend) {
+      const res = await requestWithAuth(apiUrl(`/api/drives/${driveId}`), {
+        method: 'DELETE'
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || err.message || 'Failed to delete drive.');
+      }
+    }
+
+    state.drives = state.drives.filter(d => d.id !== driveId);
+    setStored(STORAGE_KEY_DRIVES, state.drives);
+
+    // Clean up cached notification keys for this deleted drive
+    const sentMap = getStored(STORAGE_KEY_SENT_ELIGIBILITY, {});
+    const prefix = `${driveId}:`;
+    let changed = false;
+    for (const key of Object.keys(sentMap)) {
+      if (key.startsWith(prefix)) {
+        delete sentMap[key];
+        changed = true;
+      }
+    }
+    if (changed) setStored(STORAGE_KEY_SENT_ELIGIBILITY, sentMap);
+
+    this.addAuditLog({
+      action: 'DRIVE_DELETED',
+      user: state.currentUser?.email || 'officer@cpms.edu',
+      ip: '127.0.0.1',
+      level: 'NOTICE',
+      details: `Deleted recruitment drive: ${drive.companyName} — ${drive.jobTitle}`
+    });
+
+    this.addNotification({
+      title: `Drive Removed: ${drive.companyName}`,
+      message: `${drive.jobTitle} drive was deleted by the Placement Cell.`,
+      type: 'drive'
+    });
+
+    notifyListeners();
+    return { success: true, message: `Deleted ${drive.companyName} — ${drive.jobTitle} drive.` };
+  },
+
   // Applications
   getApplications() {
     return [...state.applications];
